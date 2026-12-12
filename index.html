@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0f1220">
-<title>Singing Coach - prototype v1.2</title>
+<title>Singing Coach - prototype v1.3</title>
 <style>
 :root{--bg:#0f1220;--card:#181c30;--fg:#e8ebff;--mut:#8b92b8;--green:#2ecc71;--amber:#f5a623;--red:#ff4d5e;--blue:#5aa9ff;--line:#2a3050}
 *{box-sizing:border-box}
@@ -74,10 +74,15 @@ canvas{touch-action:pan-y;-webkit-touch-callout:none}
 .note{border-radius:10px;padding:8px 10px;background:#17304a;color:#cfe6ff;font-size:14px;margin:8px 0}
 .note[hidden]{display:none}
 @media (max-width:760px){body{font-size:16px}canvas{height:240px}#indMain{font-size:30px}}
+/* ---- YouTube link loader ---- */
+details.yt{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+details.yt summary{cursor:pointer;font-weight:600;min-height:44px;line-height:44px;list-style-position:inside}
+.yt input[type=text],.yt input[type=url],.yt input[type=password]{width:100%;font-size:16px;min-height:44px;padding:8px 10px;border-radius:8px;background:#10142a;color:var(--fg);border:1px solid var(--line);margin:2px 0 8px}
+.yt .err{color:#ffb4bd}.yt .okc{color:#8be0b0}
 </style>
 </head>
 <body>
-<div class="top"><h1>Singing Coach <small>prototype v1.2</small></h1><button id="btnSettings" title="Setup / Sound check">&#9881; Settings</button></div>
+<div class="top"><h1>Singing Coach <small>prototype v1.3</small></h1><button id="btnSettings" title="Setup / Sound check">&#9881; Settings</button></div>
 
 <div class="card warn"><b>Use earphones or headphones.</b> The backing track plays out loud and the microphone only works well if it hears <i>just your voice</i>. Echo cancellation is switched on, but it cannot fully remove a song played through speakers. Wired earphones give the best timing; Bluetooth adds delay (raise the latency slider).</div>
 
@@ -92,6 +97,18 @@ canvas{touch-action:pan-y;-webkit-touch-callout:none}
   <div class="progress"><div id="bar"></div></div>
   <div id="status" class="mut">Pick a song you want to sing along to. Analysis runs in your browser and may take a while for long tracks.</div>
   <div id="refInfo" class="mut"></div>
+  <details class="yt" id="ytBox">
+    <summary>&#9654; Or load from a YouTube link (needs your private server)</summary>
+    <div class="mut" style="margin-bottom:8px">For your own practice only. This needs the small private audio server from the <code>yt-server</code> folder running on your computer, reachable over https. Nothing is sent to anyone else.</div>
+    <label for="ytServer">Server address (e.g. https://my-mac.tailnet-name.ts.net)</label>
+    <input type="url" id="ytServer" placeholder="https://..." autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">
+    <label for="ytToken">Server token</label>
+    <input type="password" id="ytToken" placeholder="token printed by the server" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="row" style="margin-bottom:10px"><button id="ytTest">Test connection</button><button id="ytForget">Forget settings</button><span id="ytTestRes" class="mut"></span></div>
+    <label for="ytLink">YouTube link</label>
+    <input type="url" id="ytLink" placeholder="https://www.youtube.com/watch?v=..." autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">
+    <div class="row"><button id="ytGo" class="primary">Fetch audio &amp; load</button><span id="ytMsg" class="mut"></span></div>
+  </details>
 </div>
 
 
@@ -624,22 +641,109 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Core;
       return { buffer: out, note: ' Long track: kept at ' + pick[0] + ' Hz ' + (pick[1] === 1 ? 'mono' : 'stereo') + ' (' + Math.round(out.length * pick[1] * 4 / 1e6) + ' MB) to save memory.' };
     } catch (e) { return { buffer: buf, note: ' (could not reduce memory use)' }; }
   }
-  $('file').addEventListener('change', async function () {
-    var f = this.files && this.files[0]; if (!f) return;
+  async function loadFromArrayBuffer(ab, name, size) {
     stopAll(true);
     ref = null; loaded = null; $('btnAnalyse').disabled = true; $('refInfo').textContent = ''; $('tempoTxt').textContent = '';
-    $('fname').textContent = f.name; setBar(0); setStatus('Decoding ' + f.name + ' ...');
+    $('fname').textContent = name; setBar(0); setStatus('Decoding ' + name + ' ...');
     try {
       await ensureCtx();
-      var ab = await f.arrayBuffer();
       var buffer = await decode(ab); ab = null;
       var origInfo = fmt(buffer.duration) + ' (' + buffer.numberOfChannels + ' ch, ' + buffer.sampleRate + ' Hz, ~' + Math.round(buffer.length * buffer.numberOfChannels * 4 / 1e6) + ' MB decoded)';
       setStatus('Optimising memory...'); await yieldUI();
       var sh = await shrinkIfNeeded(buffer); buffer = sh.buffer;
-      loaded = { buffer: buffer, name: f.name, size: f.size };
+      loaded = { buffer: buffer, name: name, size: size };
       setStatus('Decoded ' + origInfo + '.' + sh.note + (buffer.duration > 480 ? ' Warning: over 8 minutes - analysis will be slow and may run out of memory on a tablet; consider a shorter file.' : '') + ' Press Analyse.');
       $('btnAnalyse').disabled = false;
-    } catch (e) { setStatus('Could not decode this file: ' + (e && e.message ? e.message : e)); }
+      return true;
+    } catch (e) { setStatus('Could not decode this audio: ' + (e && e.message ? e.message : e)); return false; }
+  }
+  $('file').addEventListener('change', async function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    ensureCtx().catch(function () { });
+    var ab; try { ab = await f.arrayBuffer(); } catch (e) { setStatus('Could not read that file: ' + e.message); return; }
+    await loadFromArrayBuffer(ab, f.name, f.size);
+  });
+
+  /* ---------- YouTube link via your private server ---------- */
+  var ytBusy = false;
+  function ytNorm(u) { u = (u || '').trim(); if (!u) return ''; if (!/^https?:\/\//i.test(u)) u = 'https://' + u; return u.replace(/\/+$/, ''); }
+  function ytMsg(t, cls) { var m = $('ytMsg'); m.textContent = t; m.className = cls || 'mut'; }
+  function ytIsLocal(u) { try { var h = new URL(u).hostname; return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'; } catch (e) { return false; } }
+  function ytMixed(server) { // returns a problem text or ''
+    if (location.protocol !== 'https:') return '';
+    var u; try { u = new URL(server); } catch (e) { return 'That server address is not a valid URL.'; }
+    if (u.protocol === 'https:' || ytIsLocal(server)) return '';
+    return 'This page is https, but the server address is http. Browsers (Safari especially) block that. Use an https address (Tailscale Serve or a Cloudflare tunnel - see the README) or open the app from http://localhost on the same computer.';
+  }
+  function ytReach(e) {
+    var n = e && e.name;
+    if (n === 'AbortError') return 'Timed out waiting for the server.';
+    return 'Could not reach the server (' + ((e && e.message) || 'network error') + '). Check: server is running, address is right, it is https when this page is https, and your Mac is awake.';
+  }
+  function ytSaveFields() { lsSet('singcoach:ytServer', ytNorm($('ytServer').value)); lsSet('singcoach:ytToken', $('ytToken').value.trim()); }
+  $('ytServer').value = lsGet('singcoach:ytServer') || ''; $('ytToken').value = lsGet('singcoach:ytToken') || '';
+  (function readHash() { // setup link:  app-url#yt=<server>&token=<token>   (the fragment never leaves the browser)
+    try {
+      var hp = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+      if (hp.get('yt')) {
+        $('ytServer').value = ytNorm(hp.get('yt')); if (hp.get('token')) $('ytToken').value = hp.get('token'); ytSaveFields();
+        $('ytBox').open = true; ytMsg('Server settings saved from the link you opened.', 'okc');
+        if (history.replaceState) history.replaceState(null, '', location.pathname + location.search);
+      } else if ($('ytServer').value) { $('ytBox').open = false; }
+    } catch (e) { }
+  })();
+  $('ytServer').addEventListener('change', ytSaveFields); $('ytToken').addEventListener('change', ytSaveFields);
+  $('ytForget').addEventListener('click', function () { $('ytServer').value = ''; $('ytToken').value = ''; ytSaveFields(); $('ytTestRes').textContent = 'Settings cleared.'; });
+  $('ytTest').addEventListener('click', async function () {
+    var server = ytNorm($('ytServer').value), tok = $('ytToken').value.trim(), out = $('ytTestRes'); ytSaveFields(); out.className = 'mut';
+    if (!server) { out.textContent = 'Enter the server address first.'; out.className = 'err'; return; }
+    var mp = ytMixed(server); if (mp) { out.textContent = mp; out.className = 'err'; return; }
+    out.textContent = 'Testing...';
+    try {
+      var r = await fetch(server + '/health', { cache: 'no-store' }); var j = await r.json();
+      if (!j.ok) throw new Error('unexpected answer');
+      var r2 = await fetch(server + '/audio?url=', { headers: { 'X-Token': tok }, cache: 'no-store' });
+      if (r2.status === 401) { out.textContent = 'Server found, but the token is wrong.'; out.className = 'err'; return; }
+      out.textContent = 'Connected. Server OK' + (j.ffmpeg ? '' : ' (no ffmpeg: m4a only)') + ', max ' + Math.round(j.max_seconds / 60) + ' min per song.'; out.className = 'okc';
+    } catch (e) { out.textContent = ytReach(e); out.className = 'err'; }
+  });
+  $('ytGo').addEventListener('click', async function () {
+    if (ytBusy) return;
+    var server = ytNorm($('ytServer').value), tok = $('ytToken').value.trim(), link = $('ytLink').value.trim();
+    ensureCtx().catch(function () { }); // inside the tap, so Safari lets audio start later
+    if (!server || !tok) { ytMsg('Enter the server address and token first.', 'err'); return; }
+    if (!link) { ytMsg('Paste a YouTube link first.', 'err'); return; }
+    var mp = ytMixed(server); if (mp) { ytMsg(mp, 'err'); return; }
+    ytSaveFields(); ytBusy = true; this.disabled = true; stopAll(true); ytMsg('');
+    var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null, to = setTimeout(function () { if (ctl) ctl.abort(); }, 300000);
+    var t0 = performance.now(), tick = setInterval(function () { setStatus('Server is fetching the audio from YouTube... ' + Math.round((performance.now() - t0) / 1000) + ' s (first fetch of a song can take 10-30 s)'); setBar(0.05 + Math.min(0.1, (performance.now() - t0) / 300000)); }, 400);
+    var btn = this, ab = null, title = 'YouTube audio';
+    try {
+      var res = await fetch(server + '/audio?url=' + encodeURIComponent(link), { headers: { 'X-Token': tok }, signal: ctl ? ctl.signal : undefined, cache: 'no-store' });
+      clearInterval(tick);
+      if (!res.ok) { var j = null; try { j = await res.json(); } catch (e) { } throw Object.assign(new Error(j && j.error ? j.error : 'Server answered HTTP ' + res.status), { server: true }); }
+      try { title = decodeURIComponent(res.headers.get('X-Title') || '') || title; } catch (e) { }
+      var total = parseInt(res.headers.get('Content-Length') || '0', 10), cached = res.headers.get('X-Cached') === '1';
+      if (res.body && res.body.getReader) {
+        var rd = res.body.getReader(), chunks = [], got = 0;
+        for (;;) {
+          var c = await rd.read(); if (c.done) break;
+          chunks.push(c.value); got += c.value.length;
+          setBar(0.15 + 0.8 * (total ? got / total : 0.5)); setStatus('Downloading to this device: ' + (got / 1e6).toFixed(1) + (total ? ' / ' + (total / 1e6).toFixed(1) : '') + ' MB' + (cached ? ' (server had it cached)' : ''));
+        }
+        var all = new Uint8Array(got), o = 0; chunks.forEach(function (k) { all.set(k, o); o += k.length; }); ab = all.buffer;
+      } else { ab = await res.arrayBuffer(); }
+      clearTimeout(to);
+      if (ab.byteLength < 1000) throw new Error('The server returned an empty file.');
+      ytMsg('Got "' + title + '" (' + (ab.byteLength / 1e6).toFixed(1) + ' MB).', 'okc');
+    } catch (e) {
+      clearInterval(tick); clearTimeout(to); setBar(0);
+      var msg = e && e.server ? e.message : ytReach(e);
+      ytMsg(msg, 'err'); setStatus('YouTube load failed: ' + msg);
+      ytBusy = false; btn.disabled = false; return;
+    }
+    await loadFromArrayBuffer(ab, title + ' (YouTube)', ab.byteLength);
+    ytBusy = false; btn.disabled = false;
   });
 
   async function renderMono(buffer, sr, bandpass) {
